@@ -277,13 +277,45 @@ class PlayerActivity : AppCompatActivity() {
         player?.pause()
         b.playerView.visibility = View.GONE
         b.wvFallbackPlayer.visibility = View.VISIBLE
+        b.wvFallbackPlayer.setBackgroundColor(android.graphics.Color.BLACK)
+        android.webkit.CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(b.wvFallbackPlayer, true)
+        }
         b.wvFallbackPlayer.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            userAgentString =
+                "Mozilla/5.0 (Linux; Android 10; Pixel 4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         }
-        b.wvFallbackPlayer.webViewClient = android.webkit.WebViewClient()
-        b.wvFallbackPlayer.loadUrl("https://www.youtube.com/embed/$vid?autoplay=1&playsinline=1&rel=0")
+        b.wvFallbackPlayer.webChromeClient = android.webkit.WebChromeClient()
+        b.wvFallbackPlayer.webViewClient = object : android.webkit.WebViewClient() {
+            override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                // Keep only the video player visible inside the player box
+                view?.evaluateJavascript(
+                    """
+                    (function(){
+                      var st = document.createElement('style');
+                      st.innerHTML = 'header, ytm-mobile-topbar-renderer, .mobile-topbar-header, .watch-below-the-player, ytm-watch-metadata, ytm-item-section-renderer, ytm-pivot-bar-renderer { display:none !important; } body, html { background:#000 !important; margin:0 !important; padding:0 !important; overflow:hidden !important; } .player-container, #player-container-id, #movie_player, video { position:fixed !important; top:0 !important; left:0 !important; width:100vw !important; height:100vh !important; max-height:100vh !important; z-index:99999 !important; background:#000 !important; }';
+                      document.head.appendChild(st);
+                      setInterval(function(){
+                        var v = document.querySelector('video');
+                        if (v) {
+                          if (v.muted) v.muted = false;
+                          if (v.paused && v.currentTime === 0) v.play().catch(function(){});
+                        }
+                      }, 800);
+                    })();
+                    """.trimIndent(),
+                    null
+                )
+            }
+        }
+        b.wvFallbackPlayer.loadUrl("https://m.youtube.com/watch?v=$vid")
         b.btnQuality.text = "WEB"
     }
 

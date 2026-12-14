@@ -54,10 +54,6 @@ class YouTubeApi(private val appContext: Context, cacheDir: File) {
             put("client", JSONObject().apply {
                 put("clientName", "ANDROID_VR")
                 put("clientVersion", version)
-                put("deviceMake", "Oculus")
-                put("deviceModel", "Quest 3")
-                put("osName", "Android")
-                put("osVersion", "12L")
                 put("androidSdkVersion", 32)
                 put("hl", currentLang())
                 put("gl", currentCountry())
