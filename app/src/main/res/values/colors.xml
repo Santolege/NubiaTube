@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_primary">#0F0F0F</color>
+    <color name="bg_surface">#1A1A1A</color>
+    <color name="bg_card">#212121</color>
+    <color name="bg_elevated">#2A2A2A</color>
+    <color name="bg_hud">#99000000</color>
+    <color name="bg_hud_light">#66000000</color>
+
+    <color name="accent_red">#FF0033</color>
+    <color name="accent_red_dark">#CC0029</color>
+    <color name="live_green">#00E676</color>
+    <color name="warn_amber">#FFB300</color>
+    <color name="superchat_gold">#FFD54F</color>
+
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#AAAAAA</color>
+    <color name="text_muted">#777777</color>
+    <color name="divider">#2C2C2C</color>
+    <color name="chip_bg">#272727</color>
+    <color name="chip_selected_bg">#FFFFFF</color>
+    <color name="chip_selected_text">#0F0F0F</color>
+</resources>
