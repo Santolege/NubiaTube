@@ -341,6 +341,7 @@ class MainActivity : AppCompatActivity() {
         }.getOrDefault("1.0.0")
 
         AlertDialog.Builder(this)
+            .setIcon(R.mipmap.ic_launcher)
             .setTitle(R.string.about_title)
             .setMessage(getString(R.string.about_body, versionName))
             .setPositiveButton(R.string.language_btn) { _, _ -> showLanguageDialog() }

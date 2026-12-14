@@ -1,4 +1,21 @@
-# NubiaTube — Fast YouTube Client & Live Streaming Studio for Legacy Android (6.0+)
+<p align="center">
+  <img src="assets/icon.png" alt="NubiaTube Icon" width="144" height="144" />
+</p>
+
+<h1 align="center">NubiaTube</h1>
+
+<p align="center">
+  <b>Fast Native YouTube Client &amp; Live Streaming Studio for Legacy Android (6.0+)</b>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-6.0%2B%20(API%2023)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 6.0+" />
+  <img src="https://img.shields.io/badge/Release-v1.0.0-FF0033?style=for-the-badge" alt="Release v1.0.0" />
+  <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License" />
+  <img src="https://img.shields.io/badge/Languages-EN%20%7C%20RU%20%7C%20UK-orange?style=for-the-badge" alt="EN RU UK" />
+</p>
+
+---
 
 **NubiaTube** is a lightweight, native Android YouTube client and full-featured **online live streaming studio** engineered specifically for older smartphones running **Android 6.0 Marshmallow (API 23) and above** (tested and tuned on **Nubia Z17 mini / NX569J, Snapdragon 652, Android 6.0.1**).
 
