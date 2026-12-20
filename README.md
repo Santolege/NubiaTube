@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-6.0%2B%20(API%2023)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 6.0+" />
-  <img src="https://img.shields.io/badge/Release-v1.0.0-FF0033?style=for-the-badge" alt="Release v1.0.0" />
+  <img src="https://img.shields.io/badge/Release-v1.1.0-FF0033?style=for-the-badge" alt="Release v1.1.0" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License" />
   <img src="https://img.shields.io/badge/Languages-EN%20%7C%20RU%20%7C%20UK-orange?style=for-the-badge" alt="EN RU UK" />
 </p>
@@ -78,7 +78,7 @@ Modern official YouTube and streaming apps have dropped support for Android 6.0�
 
 ## Installation
 
-1. Download the latest **`NubiaTube-v1.0.0.apk`** from the [Releases](https://github.com/Santolege/NubiaTube/releases) page.
+1. Download the latest **`NubiaTube-v1.1.0.apk`** from the [Releases](https://github.com/Santolege/NubiaTube/releases) page.
 2. On your Android 6.0+ device, enable **Settings → Security → Unknown sources**.
 3. Open the downloaded `.apk` file and tap **Install**.
 4. Grant **Camera**, **Microphone**, and **Storage** permissions when launching the Live Streaming Studio.
@@ -121,6 +121,6 @@ The compiled APK will be located at `app/build/outputs/apk/debug/app-debug.apk`.
 ## Author & License
 
 - **Author**: [Santolege](https://github.com/Santolege)
-- **Version**: 1.0.0
+- **Version**: 1.1.0
 - **Year**: 2026
 - **License**: [MIT License](LICENSE)
