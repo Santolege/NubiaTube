@@ -131,7 +131,8 @@ class LocalStore(context: Context) {
                     donationWidgetUrl = o.optString("donationWidgetUrl", ""),
                     ttsAlertsEnabled = o.optBoolean("ttsAlertsEnabled", true),
                     chatTtsEnabled = o.optBoolean("chatTtsEnabled", true),
-                    overlayThemeId = o.optString("overlayThemeId", "none")
+                    overlayThemeId = o.optString("overlayThemeId", "none"),
+                    interactiveGamesEnabled = o.optBoolean("interactiveGamesEnabled", true)
                 )
             }
         }
@@ -162,6 +163,7 @@ class LocalStore(context: Context) {
             put("ttsAlertsEnabled", p.ttsAlertsEnabled)
             put("chatTtsEnabled", p.chatTtsEnabled)
             put("overlayThemeId", p.overlayThemeId)
+            put("interactiveGamesEnabled", p.interactiveGamesEnabled)
         }
         prefs.edit().putString(KEY_STREAM_PROFILE, o.toString()).apply()
     }

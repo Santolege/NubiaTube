@@ -33,10 +33,48 @@ enum class StreamOverlayTheme(
     }
 }
 
+enum class InteractiveEffectType {
+    SNOWBALL,
+    HEART_SNOWBALL,
+    TOMATO,
+    FIRE_BURST
+}
+
 class StreamThemeRenderer(
     private val width: Int,
     private val height: Int
 ) {
+    private data class Projectile(
+        val type: InteractiveEffectType,
+        val sender: String,
+        val startX: Float,
+        val startY: Float,
+        val targetX: Float,
+        val targetY: Float,
+        var progress: Float = 0f,
+        val speed: Float = 0.085f
+    )
+
+    private data class ImpactSplat(
+        val type: InteractiveEffectType,
+        val sender: String,
+        val x: Float,
+        var y: Float,
+        val radius: Float,
+        var alpha: Int = 245,
+        var age: Int = 0,
+        val seed: Int = 0
+    )
+
+    private data class HeartParticle(
+        var x: Float,
+        var y: Float,
+        var vx: Float,
+        var vy: Float,
+        var size: Float,
+        var alpha: Int,
+        val color: Int
+    )
     private data class Particle(
         var x: Float,
         var y: Float,
@@ -59,7 +97,78 @@ class StreamThemeRenderer(
     private val flakeParticles = ArrayList<Particle>(32)
     private val sparkParticles = ArrayList<Particle>(40)
     private val burstParticles = ArrayList<Particle>(48)
+    private val projectiles = ArrayList<Projectile>(16)
+    private val splats = ArrayList<ImpactSplat>(16)
+    private val heartParticles = ArrayList<HeartParticle>(48)
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 18f
+        isFakeBoldText = true
+        textAlign = Paint.Align.CENTER
+        setShadowLayer(4f, 1f, 1f, Color.BLACK)
+    }
     private var tick = 0
+
+    fun launchInteractiveEffect(type: InteractiveEffectType, sender: String) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (type == InteractiveEffectType.FIRE_BURST) {
+            synchronized(burstParticles) {
+                val fireColors = intArrayOf(
+                    Color.parseColor("#FF3D00"),
+                    Color.parseColor("#FFAB00"),
+                    Color.parseColor("#FFD600"),
+                    Color.parseColor("#FF1744")
+                )
+                repeat(28) { idx ->
+                    if (burstParticles.size < 90) {
+                        burstParticles.add(
+                            Particle(
+                                x = w * (0.15f + rnd.nextFloat() * 0.7f),
+                                y = h * 0.92f,
+                                speedY = -(5f + rnd.nextFloat() * 8f),
+                                speedX = (rnd.nextFloat() - 0.5f) * 6f,
+                                size = 3f + rnd.nextFloat() * 5f,
+                                phase = rnd.nextFloat() * 6.28f,
+                                rotation = 0f,
+                                rotSpeed = 0f,
+                                alpha = 250,
+                                color = fireColors[idx % fireColors.size]
+                            )
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        // Launch from left, right, or bottom edge toward the center (viewer throwing at streamer!)
+        val side = rnd.nextInt(3)
+        val sx = when (side) {
+            0 -> -20f
+            1 -> w + 20f
+            else -> w * (0.2f + rnd.nextFloat() * 0.6f)
+        }
+        val sy = when (side) {
+            0, 1 -> h * (0.35f + rnd.nextFloat() * 0.45f)
+            else -> h + 20f
+        }
+        val tx = w * (0.25f + rnd.nextFloat() * 0.50f)
+        val ty = h * (0.25f + rnd.nextFloat() * 0.42f)
+
+        synchronized(projectiles) {
+            if (projectiles.size < 14) {
+                projectiles.add(Projectile(type, sender.take(18), sx, sy, tx, ty))
+            }
+        }
+    }
+
+    fun hasActiveInteractiveEffects(): Boolean {
+        return synchronized(projectiles) { projectiles.isNotEmpty() } ||
+            synchronized(splats) { splats.isNotEmpty() } ||
+            synchronized(heartParticles) { heartParticles.isNotEmpty() } ||
+            synchronized(burstParticles) { burstParticles.isNotEmpty() }
+    }
 
     // Interactive snow-drift state (0f = clear, 0.50f = half screen)
     @Volatile
@@ -189,7 +298,256 @@ class StreamThemeRenderer(
             StreamOverlayTheme.FIRE_LIVE -> drawFireLive()
             StreamOverlayTheme.CINEMA_FRAME -> drawCinemaFrame()
         }
+        drawInteractiveEffects()
         return workBitmap.copy(Bitmap.Config.ARGB_8888, false)
+    }
+
+    private fun drawInteractiveEffects() {
+        val w = width.toFloat()
+        val h = height.toFloat()
+
+        // 1) Active impact splats on camera glass (slowly slide down & melt)
+        synchronized(splats) {
+            val iter = splats.iterator()
+            while (iter.hasNext()) {
+                val sp = iter.next()
+                sp.age++
+                if (sp.age > 18) {
+                    sp.y += 0.9f
+                    sp.alpha -= 6
+                }
+                if (sp.alpha <= 8) {
+                    iter.remove()
+                    continue
+                }
+                drawSplat(sp)
+            }
+        }
+
+        // 2) Flying projectiles (3D parabolic arc growing as they fly into the screen)
+        synchronized(projectiles) {
+            val iter = projectiles.iterator()
+            while (iter.hasNext()) {
+                val pr = iter.next()
+                pr.progress += pr.speed
+                val t = pr.progress.coerceAtMost(1f)
+                val x = pr.startX + (pr.targetX - pr.startX) * t
+                val arcLift = sin(t * PI).toFloat() * (h * 0.14f)
+                val y = pr.startY + (pr.targetY - pr.startY) * t - arcLift
+                val radius = 10f + t * 30f
+
+                drawProjectile(pr.type, x, y, radius)
+
+                if (pr.progress >= 1f) {
+                    iter.remove()
+                    synchronized(splats) {
+                        if (splats.size >= 8) splats.removeAt(0)
+                        splats.add(
+                            ImpactSplat(
+                                type = pr.type,
+                                sender = pr.sender,
+                                x = pr.targetX,
+                                y = pr.targetY,
+                                radius = 32f + rnd.nextFloat() * 10f,
+                                seed = rnd.nextInt(1000)
+                            )
+                        )
+                    }
+                    spawnImpactBurst(pr.type, pr.targetX, pr.targetY)
+                }
+            }
+        }
+
+        // 3) Flying hearts
+        synchronized(heartParticles) {
+            val iter = heartParticles.iterator()
+            while (iter.hasNext()) {
+                val hp = iter.next()
+                hp.x += hp.vx
+                hp.y += hp.vy
+                hp.vy += 0.15f
+                hp.alpha -= 8
+                if (hp.alpha <= 10 || hp.x < -30f || hp.x > w + 30f || hp.y > h + 30f) {
+                    iter.remove()
+                } else {
+                    drawHeart(hp.x, hp.y, hp.size, hp.alpha, hp.color)
+                }
+            }
+        }
+
+        // 4) Splash burst particles (snowflakes / sparks / tomato droplets) when theme != interactive drift
+        if (burstParticles.isNotEmpty()) {
+            synchronized(burstParticles) {
+                val iter = burstParticles.iterator()
+                while (iter.hasNext()) {
+                    val bp = iter.next()
+                    bp.x += bp.speedX
+                    bp.y += bp.speedY
+                    bp.speedY += 0.24f
+                    bp.speedX *= 0.96f
+                    bp.rotation += bp.rotSpeed
+                    bp.alpha -= 10
+                    if (bp.alpha <= 10 || bp.x < -24f || bp.x > w + 24f || bp.y > h + 24f) {
+                        iter.remove()
+                    } else if (bp.color == Color.WHITE && bp.size >= 5.5f) {
+                        paint.style = Paint.Style.STROKE
+                        drawDetailedSnowflake(bp.x, bp.y, bp.size, bp.rotation, bp.alpha, bp.color)
+                    } else {
+                        paint.style = Paint.Style.FILL
+                        paint.color = Color.argb(bp.alpha, Color.red(bp.color), Color.green(bp.color), Color.blue(bp.color))
+                        canvas.drawCircle(bp.x, bp.y, bp.size, paint)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun drawProjectile(type: InteractiveEffectType, x: Float, y: Float, r: Float) {
+        paint.style = Paint.Style.FILL
+        when (type) {
+            InteractiveEffectType.SNOWBALL, InteractiveEffectType.HEART_SNOWBALL -> {
+                // Soft icy halo
+                paint.shader = RadialGradient(
+                    x - r * 0.25f, y - r * 0.25f, r * 1.15f,
+                    Color.WHITE,
+                    Color.parseColor("#B3E5FC"),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(x, y, r, paint)
+                paint.shader = null
+                paint.color = Color.argb(200, 255, 255, 255)
+                canvas.drawCircle(x - r * 0.3f, y - r * 0.3f, r * 0.32f, paint)
+                if (type == InteractiveEffectType.HEART_SNOWBALL) {
+                    drawHeart(x, y, r * 0.55f, 240, Color.parseColor("#FF1744"))
+                }
+            }
+            InteractiveEffectType.TOMATO -> {
+                paint.color = Color.parseColor("#E53935")
+                canvas.drawCircle(x, y, r, paint)
+                paint.color = Color.parseColor("#43A047")
+                canvas.drawCircle(x, y - r * 0.72f, r * 0.3f, paint)
+                paint.color = Color.argb(170, 255, 255, 255)
+                canvas.drawCircle(x - r * 0.3f, y - r * 0.25f, r * 0.22f, paint)
+            }
+            InteractiveEffectType.FIRE_BURST -> Unit
+        }
+    }
+
+    private fun drawSplat(sp: ImpactSplat) {
+        paint.style = Paint.Style.FILL
+        val baseColor = if (sp.type == InteractiveEffectType.TOMATO) {
+            Color.argb(sp.alpha, 229, 57, 53)
+        } else {
+            Color.argb(sp.alpha, 248, 252, 255)
+        }
+        val shadeColor = if (sp.type == InteractiveEffectType.TOMATO) {
+            Color.argb((sp.alpha * 0.75f).toInt(), 183, 28, 28)
+        } else {
+            Color.argb((sp.alpha * 0.7f).toInt(), 187, 226, 250)
+        }
+        // Soft outer splat lobes
+        paint.color = shadeColor
+        for (i in 0 until 8) {
+            val a = i * (PI / 4.0) + (sp.seed % 10) * 0.2
+            val dist = sp.radius * (0.55f + ((sp.seed + i * 31) % 40) / 100f)
+            val lr = sp.radius * (0.28f + ((sp.seed + i * 17) % 24) / 100f)
+            canvas.drawCircle(
+                sp.x + (cos(a) * dist).toFloat(),
+                sp.y + (sin(a) * dist).toFloat(),
+                lr,
+                paint
+            )
+        }
+        // Main fluffy center splat
+        paint.color = baseColor
+        canvas.drawCircle(sp.x, sp.y, sp.radius * 0.78f, paint)
+        for (i in 0 until 6) {
+            val a = i * (PI / 3.0) + 0.3
+            canvas.drawCircle(
+                sp.x + (cos(a) * sp.radius * 0.45f).toFloat(),
+                sp.y + (sin(a) * sp.radius * 0.45f).toFloat(),
+                sp.radius * 0.42f,
+                paint
+            )
+        }
+
+        if (sp.type == InteractiveEffectType.HEART_SNOWBALL) {
+            drawHeart(sp.x, sp.y, sp.radius * 0.42f, sp.alpha, Color.parseColor("#FF1744"))
+        }
+
+        // Sender badge label above splat
+        if (sp.sender.isNotBlank()) {
+            textPaint.alpha = sp.alpha
+            val icon = when (sp.type) {
+                InteractiveEffectType.HEART_SNOWBALL -> "❤️"
+                InteractiveEffectType.TOMATO -> "🍅"
+                else -> "❄️"
+            }
+            canvas.drawText("$icon ${sp.sender}", sp.x, sp.y - sp.radius * 0.95f, textPaint)
+        }
+    }
+
+    private fun spawnImpactBurst(type: InteractiveEffectType, cx: Float, cy: Float) {
+        synchronized(burstParticles) {
+            val c = if (type == InteractiveEffectType.TOMATO) Color.parseColor("#FF5252") else Color.WHITE
+            repeat(14) { idx ->
+                if (burstParticles.size < 80) {
+                    val angle = rnd.nextFloat() * 6.28f
+                    val spd = 3f + rnd.nextFloat() * 6.5f
+                    burstParticles.add(
+                        Particle(
+                            x = cx,
+                            y = cy,
+                            speedY = (sin(angle.toDouble()) * spd - 2.0).toFloat(),
+                            speedX = (cos(angle.toDouble()) * spd).toFloat(),
+                            size = if (c == Color.WHITE && idx % 2 == 0) 6f + rnd.nextFloat() * 5f else 2.5f + rnd.nextFloat() * 4f,
+                            phase = 0f,
+                            rotation = rnd.nextFloat() * 360f,
+                            rotSpeed = (rnd.nextFloat() - 0.5f) * 10f,
+                            alpha = 245,
+                            color = c
+                        )
+                    )
+                }
+            }
+        }
+        if (type == InteractiveEffectType.HEART_SNOWBALL) {
+            synchronized(heartParticles) {
+                val colors = intArrayOf(
+                    Color.parseColor("#FF1744"),
+                    Color.parseColor("#FF4081"),
+                    Color.parseColor("#FF80AB")
+                )
+                repeat(10) { idx ->
+                    if (heartParticles.size < 48) {
+                        val angle = rnd.nextFloat() * 6.28f
+                        val spd = 2.5f + rnd.nextFloat() * 5.5f
+                        heartParticles.add(
+                            HeartParticle(
+                                x = cx,
+                                y = cy,
+                                vx = (cos(angle.toDouble()) * spd).toFloat(),
+                                vy = (sin(angle.toDouble()) * spd - 3.5).toFloat(),
+                                size = 7f + rnd.nextFloat() * 7f,
+                                alpha = 250,
+                                color = colors[idx % colors.size]
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun drawHeart(cx: Float, cy: Float, size: Float, alpha: Int, color: Int) {
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+        val path = Path()
+        path.moveTo(cx, cy + size * 0.45f)
+        path.cubicTo(cx - size, cy - size * 0.1f, cx - size * 0.55f, cy - size * 0.95f, cx, cy - size * 0.35f)
+        path.cubicTo(cx + size * 0.55f, cy - size * 0.95f, cx + size, cy - size * 0.1f, cx, cy + size * 0.45f)
+        path.close()
+        canvas.drawPath(path, paint)
     }
 
     // 1. 🎄 Spruce branches with ornaments + fine falling snow

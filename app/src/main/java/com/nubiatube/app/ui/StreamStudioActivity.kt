@@ -44,6 +44,7 @@ import com.nubiatube.app.data.StreamProfile
 import com.nubiatube.app.data.YouTubeApi
 import com.nubiatube.app.databinding.ActivityStreamStudioBinding
 import com.nubiatube.app.databinding.DialogStreamSettingsBinding
+import com.nubiatube.app.stream.InteractiveEffectType
 import com.nubiatube.app.stream.ScreenStreamService
 import com.nubiatube.app.stream.StreamOverlayTheme
 import com.nubiatube.app.stream.StreamThemeRenderer
@@ -97,10 +98,12 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     private var streamStartElapsedMs = 0L
     private var timerJob: Job? = null
     private var chatJob: Job? = null
+    private var likePollJob: Job? = null
     private var chatTtsJob: Job? = null
     private var alertHideJob: Job? = null
     private var themeAnimJob: Job? = null
     private var motionDetectJob: Job? = null
+    private var lastKnownLikes: Long = -1L
     private var themeFilter: ImageObjectFilterRender? = null
     private var themeRenderer: StreamThemeRenderer? = null
     private var currentTheme: StreamOverlayTheme = StreamOverlayTheme.NONE
@@ -925,8 +928,9 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         val themes = StreamOverlayTheme.entries
         val labels = themes.map { it.titleRu }.toTypedArray()
         val checkedIdx = themes.indexOf(currentTheme).coerceAtLeast(0)
+        val gamesLabel = if (profile.interactiveGamesEnabled) "🎮 Игры: ВКЛ ✓" else "🎮 Игры: ВЫКЛ"
         AlertDialog.Builder(this)
-            .setTitle("Темы оформления экрана")
+            .setTitle("Темы и Игры со зрителями")
             .setSingleChoiceItems(labels, checkedIdx) { d, which ->
                 val chosen = themes[which]
                 currentTheme = chosen
@@ -940,8 +944,86 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                 ).show()
                 d.dismiss()
             }
+            .setPositiveButton(gamesLabel) { _, _ ->
+                profile = profile.copy(interactiveGamesEnabled = !profile.interactiveGamesEnabled)
+                NubiaTubeApp.instance.store.saveStreamProfile(profile)
+                applyFilter(currentFilterIdx)
+                Toast.makeText(
+                    this,
+                    if (profile.interactiveGamesEnabled)
+                        "🎮 Игры ВКЛ: лайки и слова «снег/снежок/сердце/помидор/огонь» в чате!"
+                    else
+                        "🎮 Интерактивные игры ВЫКЛ",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            .setNeutralButton("❄️ Тест снежка") { _, _ ->
+                if (!profile.interactiveGamesEnabled) {
+                    profile = profile.copy(interactiveGamesEnabled = true)
+                    NubiaTubeApp.instance.store.saveStreamProfile(profile)
+                    applyFilter(currentFilterIdx)
+                }
+                triggerInteractiveGameEffect(InteractiveEffectType.HEART_SNOWBALL, "Зритель")
+            }
             .setNegativeButton("Закрыть", null)
             .show()
+    }
+
+    private fun triggerInteractiveGameEffect(type: InteractiveEffectType, sender: String) {
+        if (!profile.interactiveGamesEnabled || isBrbMode) return
+        if (themeRenderer == null || themeFilter == null) {
+            applyFilter(currentFilterIdx)
+        }
+        themeRenderer?.launchInteractiveEffect(type, sender)
+    }
+
+    private fun handleInteractiveChatTrigger(msg: LiveChatMessage) {
+        if (!profile.interactiveGamesEnabled) return
+        val lower = msg.message.lowercase(Locale.ROOT)
+        val author = msg.author.ifBlank { "Зритель" }
+        when {
+            lower.contains("снеж") || lower.contains("снег") ||
+                lower.contains("сніж") || lower.contains("сніг") ||
+                lower.contains("snow") || lower.contains("❄") -> {
+                triggerInteractiveGameEffect(InteractiveEffectType.SNOWBALL, author)
+            }
+            lower.contains("лайк") || lower.contains("сердц") || lower.contains("сердеч") ||
+                lower.contains("like") || lower.contains("love") ||
+                lower.contains("❤") || lower.contains("♥") || lower.contains("💖") || lower.contains("💗") -> {
+                triggerInteractiveGameEffect(InteractiveEffectType.HEART_SNOWBALL, author)
+            }
+            lower.contains("помидор") || lower.contains("томат") ||
+                lower.contains("tomato") || lower.contains("🍅") -> {
+                triggerInteractiveGameEffect(InteractiveEffectType.TOMATO, author)
+            }
+            lower.contains("огон") || lower.contains("вогон") ||
+                lower.contains("fire") || lower.contains("🔥") -> {
+                triggerInteractiveGameEffect(InteractiveEffectType.FIRE_BURST, author)
+            }
+        }
+    }
+
+    private fun startLikePolling(videoId: String) {
+        likePollJob?.cancel()
+        lastKnownLikes = -1L
+        likePollJob = lifecycleScope.launch {
+            while (isActive) {
+                if (profile.interactiveGamesEnabled) {
+                    val likes = runCatching { NubiaTubeApp.instance.api.fetchLikeCount(videoId) }.getOrNull()
+                    if (likes != null && likes >= 0L) {
+                        if (lastKnownLikes >= 0L && likes > lastKnownLikes) {
+                            val delta = (likes - lastKnownLikes).coerceAtMost(5L).toInt()
+                            repeat(delta) {
+                                triggerInteractiveGameEffect(InteractiveEffectType.HEART_SNOWBALL, "Новый лайк!")
+                                delay(420L)
+                            }
+                        }
+                        lastKnownLikes = likes
+                    }
+                }
+                delay(9000L)
+            }
+        }
     }
 
     private fun startThemeOverlayIfNeeded() {
@@ -954,8 +1036,9 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
 
         val cam = rtmpCamera ?: return
         val theme = currentTheme
-        b.btnTheme.alpha = if (theme == StreamOverlayTheme.NONE) 0.7f else 1.0f
-        if (theme == StreamOverlayTheme.NONE || isBrbMode) return
+        val needOverlay = (theme != StreamOverlayTheme.NONE || profile.interactiveGamesEnabled) && !isBrbMode
+        b.btnTheme.alpha = if (needOverlay) 1.0f else 0.65f
+        if (!needOverlay) return
 
         runCatching {
             val imgFilter = ImageObjectFilterRender()
@@ -972,12 +1055,22 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             // Draw initial frame immediately
             imgFilter.setImage(renderer.renderFrame(theme))
 
-            if (theme.isAnimated) {
-                themeAnimJob = lifecycleScope.launch(Dispatchers.Default) {
-                    while (isActive && currentTheme == theme && !isBrbMode) {
-                        delay(85L) // ~12 FPS smooth lightweight animation on Android 6.0
+            themeAnimJob = lifecycleScope.launch(Dispatchers.Default) {
+                var renderedEmptyAfterEffects = false
+                while (isActive && currentTheme == theme && !isBrbMode) {
+                    val active = theme.isAnimated || renderer.hasActiveInteractiveEffects()
+                    if (active) {
+                        renderedEmptyAfterEffects = false
+                        delay(80L) // ~12.5 FPS smooth animation
                         val bmp = runCatching { renderer.renderFrame(theme) }.getOrNull() ?: continue
                         runCatching { imgFilter.setImage(bmp) }
+                    } else {
+                        if (!renderedEmptyAfterEffects) {
+                            renderedEmptyAfterEffects = true
+                            val bmp = runCatching { renderer.renderFrame(theme) }.getOrNull()
+                            if (bmp != null) runCatching { imgFilter.setImage(bmp) }
+                        }
+                        delay(180L)
                     }
                 }
             }
@@ -1132,6 +1225,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
 
     private fun connectLiveChat(videoId: String) {
         chatJob?.cancel()
+        startLikePolling(videoId)
         chatAdapter.clear()
         b.tvChatHeader.text = "● Подключение чата ($videoId)…"
         chatJob = lifecycleScope.launch {
@@ -1162,7 +1256,11 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                         page.messages.forEach { m ->
                             if (m.isSuperChat && alertedIds.add(m.id)) {
                                 triggerDonationAlert(m.author, m.superChatAmount, m.message)
+                                repeat(3) {
+                                    triggerInteractiveGameEffect(InteractiveEffectType.HEART_SNOWBALL, m.author)
+                                }
                             } else if (!m.isSuperChat) {
+                                handleInteractiveChatTrigger(m)
                                 enqueueChatForTts(m)
                             }
                         }
@@ -1413,6 +1511,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     override fun onDestroy() {
         timerJob?.cancel()
         chatJob?.cancel()
+        likePollJob?.cancel()
         chatTtsJob?.cancel()
         alertHideJob?.cancel()
         themeAnimJob?.cancel()
