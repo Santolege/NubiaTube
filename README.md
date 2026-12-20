@@ -69,6 +69,7 @@ Modern official YouTube and streaming apps have dropped support for Android 6.0�
   - **Live Telemetry HUD**: Status, duration timer, resolution/FPS, upload bitrate (`kbps`), battery %, and mic status.
 - **Live Chat & Donation Alerts**:
   - Semi-transparent **YouTube Live Chat overlay** directly over your camera preview.
+  - **Smart Live Chat Voice Readout (TTS)**: Automatically reads incoming chat comments aloud — detects when you are speaking on the mic and waits for a natural pause (1.5s silence) or a **5-second max timeout** so it never talks over you; toggleable in 1 tap on the chat header (`🔊 TTS`) or in settings, with a built-in test button.
   - **Super Chat & Donation Alerts**: Animated gold alert banner, chime sound, **Text-to-Speech (TTS)** voice readout, OpenGL burn-in onto the stream, plus support for **DonationAlerts / DonatePay** transparent widget URLs and a **Test Alert** button.
 
 ---

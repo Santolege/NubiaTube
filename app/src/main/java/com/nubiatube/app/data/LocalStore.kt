@@ -129,7 +129,8 @@ class LocalStore(context: Context) {
                     chatVideoId = o.optString("chatVideoId", ""),
                     watermarkText = o.optString("watermarkText", ""),
                     donationWidgetUrl = o.optString("donationWidgetUrl", ""),
-                    ttsAlertsEnabled = o.optBoolean("ttsAlertsEnabled", true)
+                    ttsAlertsEnabled = o.optBoolean("ttsAlertsEnabled", true),
+                    chatTtsEnabled = o.optBoolean("chatTtsEnabled", true)
                 )
             }
         }
@@ -158,6 +159,7 @@ class LocalStore(context: Context) {
             put("watermarkText", p.watermarkText)
             put("donationWidgetUrl", p.donationWidgetUrl)
             put("ttsAlertsEnabled", p.ttsAlertsEnabled)
+            put("chatTtsEnabled", p.chatTtsEnabled)
         }
         prefs.edit().putString(KEY_STREAM_PROFILE, o.toString()).apply()
     }

@@ -202,6 +202,25 @@
             android:textColor="@color/text_primary"
             android:textSize="13sp" />
 
+        <CheckBox
+            android:id="@+id/cbChatTts"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Озвучивать комментарии чата (ждёт тишины или 5 сек)"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnTestChatTts"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="6dp"
+            android:backgroundTint="@color/live_green"
+            android:text="🔊 Проверить озвучку комментария чата"
+            android:textColor="#000000"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
         <Button
             android:id="@+id/btnTestAlert"
             android:layout_width="match_parent"

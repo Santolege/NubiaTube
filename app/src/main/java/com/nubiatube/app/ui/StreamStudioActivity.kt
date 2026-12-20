@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.webkit.WebViewClient
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -37,6 +38,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.nubiatube.app.NubiaTubeApp
 import com.nubiatube.app.R
+import com.nubiatube.app.data.LiveChatMessage
 import com.nubiatube.app.data.LocalStore
 import com.nubiatube.app.data.StreamProfile
 import com.nubiatube.app.data.YouTubeApi
@@ -45,6 +47,7 @@ import com.nubiatube.app.databinding.DialogStreamSettingsBinding
 import com.nubiatube.app.stream.ScreenStreamService
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.TimestampMode
+import com.pedro.encoder.input.audio.CustomAudioEffect
 import com.pedro.encoder.input.gl.render.filters.BeautyFilterRender
 import com.pedro.encoder.input.gl.render.filters.BlackFilterRender
 import com.pedro.encoder.input.gl.render.filters.ContrastFilterRender
@@ -90,11 +93,18 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     private var streamStartElapsedMs = 0L
     private var timerJob: Job? = null
     private var chatJob: Job? = null
+    private var chatTtsJob: Job? = null
     private var alertHideJob: Job? = null
     private var reconnectAttempts = 0
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    @Volatile
+    private var isTtsSpeaking = false
+    @Volatile
+    private var lastSpeechElapsedMs = 0L
     private val alertedIds = HashSet<String>()
+    private val spokenChatIds = HashSet<String>()
+    private val chatTtsQueue = ArrayDeque<LiveChatMessage>()
 
     private val filterNames = arrayOf(
         "Без фильтра", "Бьюти (сглаживание)", "Чёткость", "Чёрно-белый",
@@ -256,14 +266,127 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     private fun initTts() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val res = tts?.setLanguage(Locale("ru", "RU"))
+                val appLang = Locale.getDefault().language
+                val targetLocale = when (appLang) {
+                    "uk" -> Locale("uk", "UA")
+                    "en" -> Locale.US
+                    else -> Locale("ru", "RU")
+                }
+                val res = tts?.setLanguage(targetLocale)
                 ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+                if (!ttsReady) {
+                    val ruRes = tts?.setLanguage(Locale("ru", "RU"))
+                    ttsReady = ruRes != TextToSpeech.LANG_MISSING_DATA && ruRes != TextToSpeech.LANG_NOT_SUPPORTED
+                }
                 if (!ttsReady) {
                     tts?.setLanguage(Locale.US)
                     ttsReady = true
                 }
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        isTtsSpeaking = true
+                    }
+                    override fun onDone(utteranceId: String?) {
+                        isTtsSpeaking = false
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        isTtsSpeaking = false
+                    }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        isTtsSpeaking = false
+                    }
+                })
             }
         }
+        startChatTtsWorker()
+    }
+
+    private fun startChatTtsWorker() {
+        chatTtsJob?.cancel()
+        chatTtsJob = lifecycleScope.launch {
+            while (isActive) {
+                val nextMsg = synchronized(chatTtsQueue) {
+                    if (chatTtsQueue.isNotEmpty()) chatTtsQueue.removeFirst() else null
+                }
+                if (nextMsg == null) {
+                    delay(250L)
+                    continue
+                }
+                if (!profile.chatTtsEnabled || !ttsReady) {
+                    continue
+                }
+
+                // Wait until any previous TTS utterance finishes
+                val speakWaitStart = SystemClock.elapsedRealtime()
+                while (isActive && isTtsSpeaking && SystemClock.elapsedRealtime() - speakWaitStart < 12_000L) {
+                    delay(150L)
+                }
+
+                // Wait until streamer stops speaking (1.5s silence) OR 5-second timeout expires
+                val waitStart = SystemClock.elapsedRealtime()
+                while (isActive && SystemClock.elapsedRealtime() - waitStart < CHAT_TTS_WAIT_TIMEOUT_MS) {
+                    val sinceSpeech = SystemClock.elapsedRealtime() - lastSpeechElapsedMs
+                    if (lastSpeechElapsedMs == 0L || sinceSpeech >= SPEECH_SILENCE_MS) {
+                        break
+                    }
+                    delay(200L)
+                }
+
+                if (!profile.chatTtsEnabled || !ttsReady) continue
+                val cleanText = nextMsg.message
+                    .replace(Regex("https?://\\S+"), "ссылка")
+                    .trim()
+                    .take(180)
+                if (cleanText.isBlank()) continue
+
+                val spoken = if (nextMsg.author.isNotBlank()) {
+                    "${nextMsg.author}: $cleanText"
+                } else {
+                    cleanText
+                }
+                isTtsSpeaking = true
+                tts?.speak(spoken, TextToSpeech.QUEUE_ADD, null, "chat_${System.currentTimeMillis()}")
+
+                // Brief gap between consecutive messages
+                val afterStart = SystemClock.elapsedRealtime()
+                while (isActive && isTtsSpeaking && SystemClock.elapsedRealtime() - afterStart < 15_000L) {
+                    delay(200L)
+                }
+                delay(500L)
+            }
+        }
+    }
+
+    private fun enqueueChatForTts(msg: LiveChatMessage) {
+        if (!profile.chatTtsEnabled) return
+        if (!spokenChatIds.add(msg.id)) return
+        synchronized(chatTtsQueue) {
+            while (chatTtsQueue.size >= 20) {
+                chatTtsQueue.removeFirst()
+            }
+            chatTtsQueue.addLast(msg)
+        }
+    }
+
+    private fun attachSpeechDetector(cam: RtmpCamera1) {
+        // Ultra-lightweight read-only VAD (zero allocations, zero PCM modification)
+        cam.setCustomAudioEffect(object : CustomAudioEffect() {
+            override fun process(pcmBuffer: ByteArray): ByteArray {
+                var i = 0
+                val len = pcmBuffer.size - 1
+                while (i < len) {
+                    val sample = ((pcmBuffer[i + 1].toInt() shl 8) or (pcmBuffer[i].toInt() and 0xFF)).toShort().toInt()
+                    val abs = if (sample < 0) -sample else sample
+                    if (abs > SPEECH_THRESHOLD) {
+                        lastSpeechElapsedMs = SystemClock.elapsedRealtime()
+                        break
+                    }
+                    i += 32
+                }
+                return pcmBuffer
+            }
+        })
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -332,9 +455,30 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         chatAdapter = LiveChatAdapter()
         b.rvStreamChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         b.rvStreamChat.adapter = chatAdapter
+        b.tvChatHeader.setOnClickListener {
+            profile = profile.copy(chatTtsEnabled = !profile.chatTtsEnabled)
+            NubiaTubeApp.instance.store.saveStreamProfile(profile)
+            if (!profile.chatTtsEnabled) {
+                synchronized(chatTtsQueue) { chatTtsQueue.clear() }
+                tts?.stop()
+                isTtsSpeaking = false
+            }
+            updateChatHeaderLabel()
+            Toast.makeText(
+                this,
+                if (profile.chatTtsEnabled) "🔊 Озвучка чата ВКЛ (ждёт тишины или 5с)" else "🔇 Озвучка чата ВЫКЛ",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        updateChatHeaderLabel()
         if (profile.chatVideoId.isNotBlank()) {
             connectLiveChat(profile.chatVideoId)
         }
+    }
+
+    private fun updateChatHeaderLabel() {
+        val ttsTag = if (profile.chatTtsEnabled) "🔊 TTS" else "🔇 TTS"
+        b.tvChatHeader.text = "● Чат YouTube Live  •  $ttsTag"
     }
 
     private fun setupControls() {
@@ -514,6 +658,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         }
 
         if (isMicMuted) cam.disableAudio() else cam.enableAudio()
+        attachSpeechDetector(cam)
 
         bitrateAdapter = if (profile.adaptiveBitrate) {
             BitrateAdapter { newBitrate ->
@@ -579,6 +724,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             return
         }
         if (isMicMuted) cam.disableAudio() else cam.enableAudio()
+        attachSpeechDetector(cam)
 
         runCatching {
             cam.startRecord(testFile.absolutePath)
@@ -765,7 +911,8 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                 b.tvChatHeader.text = "● Чат недоступен для $videoId"
                 return@launch
             }
-            b.tvChatHeader.text = "● Чат YouTube Live"
+            updateChatHeaderLabel()
+            var isFirstBatch = true
             while (isActive && !cont.isNullOrBlank()) {
                 val page = runCatching { NubiaTubeApp.instance.api.fetchLiveChat(cont!!) }.getOrNull()
                 if (page == null) {
@@ -775,10 +922,23 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                 if (page.messages.isNotEmpty()) {
                     chatAdapter.addMessages(page.messages)
                     b.rvStreamChat.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
-                    page.messages.filter { it.isSuperChat && alertedIds.add(it.id) }.forEach { sc ->
-                        triggerDonationAlert(sc.author, sc.superChatAmount, sc.message)
+                    if (isFirstBatch) {
+                        // Mark existing chat history as already seen so we only speak new live messages
+                        page.messages.forEach {
+                            spokenChatIds.add(it.id)
+                            if (it.isSuperChat) alertedIds.add(it.id)
+                        }
+                    } else {
+                        page.messages.forEach { m ->
+                            if (m.isSuperChat && alertedIds.add(m.id)) {
+                                triggerDonationAlert(m.author, m.superChatAmount, m.message)
+                            } else if (!m.isSuperChat) {
+                                enqueueChatForTts(m)
+                            }
+                        }
                     }
                 }
+                isFirstBatch = false
                 cont = page.nextContinuation
                 delay(page.pollDelayMs)
             }
@@ -840,6 +1000,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         db.cbLandscape.isChecked = profile.landscape
         db.etDonationUrl.setText(profile.donationWidgetUrl)
         db.cbTtsAlerts.isChecked = profile.ttsAlertsEnabled
+        db.cbChatTts.isChecked = profile.chatTtsEnabled
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Настройки онлайн-стрима")
@@ -862,10 +1023,12 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                     landscape = db.cbLandscape.isChecked,
                     chatVideoId = parsedChatId,
                     donationWidgetUrl = db.etDonationUrl.text.toString().trim(),
-                    ttsAlertsEnabled = db.cbTtsAlerts.isChecked
+                    ttsAlertsEnabled = db.cbTtsAlerts.isChecked,
+                    chatTtsEnabled = db.cbChatTts.isChecked
                 )
                 NubiaTubeApp.instance.store.saveStreamProfile(profile)
                 setupDonationWidget()
+                updateChatHeaderLabel()
 
                 if (oldLandscape != profile.landscape) {
                     applyOrientation()
@@ -878,6 +1041,20 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             }
             .setNegativeButton("Отмена", null)
             .create()
+
+        db.btnTestChatTts.setOnClickListener {
+            dialog.dismiss()
+            val testMsg = LiveChatMessage(
+                id = "test_chat_${System.currentTimeMillis()}",
+                author = "Дмитрий",
+                message = "Привет! Отличный стрим, звук и картинка супер!"
+            )
+            b.chatOverlayPanel.visibility = View.VISIBLE
+            chatAdapter.addMessages(listOf(testMsg))
+            b.rvStreamChat.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
+            enqueueChatForTts(testMsg)
+            Toast.makeText(this, "Тестовый комментарий добавлен в очередь озвучки", Toast.LENGTH_SHORT).show()
+        }
 
         db.btnTestAlert.setOnClickListener {
             dialog.dismiss()
@@ -999,11 +1176,18 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     override fun onDestroy() {
         timerJob?.cancel()
         chatJob?.cancel()
+        chatTtsJob?.cancel()
         alertHideJob?.cancel()
         tts?.stop()
         tts?.shutdown()
         b.wvDonationWidget.destroy()
         cameraExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val SPEECH_THRESHOLD = 2400
+        private const val SPEECH_SILENCE_MS = 1500L
+        private const val CHAT_TTS_WAIT_TIMEOUT_MS = 5000L
     }
 }

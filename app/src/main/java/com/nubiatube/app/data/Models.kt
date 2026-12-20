@@ -75,5 +75,6 @@ data class StreamProfile(
     val chatVideoId: String = "",
     val watermarkText: String = "",
     val donationWidgetUrl: String = "",
-    val ttsAlertsEnabled: Boolean = true
+    val ttsAlertsEnabled: Boolean = true,
+    val chatTtsEnabled: Boolean = true
 )
