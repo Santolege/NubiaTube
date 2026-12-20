@@ -100,9 +100,11 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     private var chatTtsJob: Job? = null
     private var alertHideJob: Job? = null
     private var themeAnimJob: Job? = null
+    private var motionDetectJob: Job? = null
     private var themeFilter: ImageObjectFilterRender? = null
     private var themeRenderer: StreamThemeRenderer? = null
     private var currentTheme: StreamOverlayTheme = StreamOverlayTheme.NONE
+    private var prevMotionGrid: IntArray? = null
     private var reconnectAttempts = 0
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -185,6 +187,8 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             val cam = rtmpCamera ?: return@setOnTouchListener false
             if (event.pointerCount > 1) {
                 cam.setZoom(event)
+            } else if (event.action == MotionEvent.ACTION_MOVE && currentTheme == StreamOverlayTheme.NEW_YEAR_INTERACTIVE_DRIFT) {
+                themeRenderer?.onHandWave(1f)
             } else if (event.action == MotionEvent.ACTION_UP) {
                 runCatching { cam.tapToFocus(v, event) }
             }
@@ -942,6 +946,8 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
 
     private fun startThemeOverlayIfNeeded() {
         themeAnimJob?.cancel()
+        motionDetectJob?.cancel()
+        prevMotionGrid = null
         themeRenderer?.release()
         themeRenderer = null
         themeFilter = null
@@ -975,22 +981,84 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                     }
                 }
             }
+
+            if (theme == StreamOverlayTheme.NEW_YEAR_INTERACTIVE_DRIFT) {
+                startHandWaveDetector(cam, renderer)
+            }
+        }
+    }
+
+    private fun startHandWaveDetector(cam: RtmpCamera1, renderer: StreamThemeRenderer) {
+        motionDetectJob?.cancel()
+        prevMotionGrid = null
+        motionDetectJob = lifecycleScope.launch(Dispatchers.Default) {
+            delay(600L)
+            while (isActive && currentTheme == StreamOverlayTheme.NEW_YEAR_INTERACTIVE_DRIFT && !isBrbMode) {
+                delay(240L)
+                if (!cam.isOnPreview) continue
+                runCatching {
+                    cam.glInterface.takePhoto { bmp ->
+                        if (bmp == null) return@takePhoto
+                        try {
+                            val cols = 12
+                            val rows = 6 // Sample ONLY upper 45% of frame so snow drift at bottom doesn't trigger itself
+                            val curGrid = IntArray(cols * rows)
+                            val w = bmp.width
+                            val h = bmp.height
+                            if (w > cols && h > rows * 2) {
+                                var idx = 0
+                                for (r in 0 until rows) {
+                                    val y = (h * 0.06f + (h * 0.39f) * (r / rows.toFloat())).toInt().coerceIn(0, h - 1)
+                                    for (c in 0 until cols) {
+                                        val x = (w * 0.1f + (w * 0.8f) * (c / cols.toFloat())).toInt().coerceIn(0, w - 1)
+                                        val px = bmp.getPixel(x, y)
+                                        // Fast luma approximation
+                                        curGrid[idx++] = ((px shr 16 and 0xFF) + (px shr 8 and 0xFF) + (px and 0xFF)) / 3
+                                    }
+                                }
+                                val prev = prevMotionGrid
+                                prevMotionGrid = curGrid
+                                if (prev != null && prev.size == curGrid.size) {
+                                    var totalDiff = 0
+                                    var changedCells = 0
+                                    for (i in curGrid.indices) {
+                                        val d = kotlin.math.abs(curGrid[i] - prev[i])
+                                        totalDiff += d
+                                        if (d > 24) changedCells++
+                                    }
+                                    val avgDiff = totalDiff / curGrid.size
+                                    // Hand wave across camera triggers broad motion in upper frame
+                                    if (avgDiff >= 15 && changedCells >= 12) {
+                                        renderer.onHandWave(1f)
+                                    }
+                                }
+                            }
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                    }
+                }
+            }
         }
     }
 
     private fun applyFilter(idx: Int) {
         val cam = rtmpCamera ?: return
-        val filter = when (idx) {
-            1 -> BeautyFilterRender()
-            2 -> SharpnessFilterRender()
-            3 -> GreyScaleFilterRender()
-            4 -> SepiaFilterRender()
-            5 -> ContrastFilterRender()
-            6 -> TemperatureFilterRender()
-            else -> NoFilterRender()
-        }
         runCatching {
-            cam.glInterface.setFilter(filter)
+            // Clear ALL previous filters/themes/overlays so old themes never get stuck!
+            cam.glInterface.clearFilters()
+            val filter = when (idx) {
+                1 -> BeautyFilterRender()
+                2 -> SharpnessFilterRender()
+                3 -> GreyScaleFilterRender()
+                4 -> SepiaFilterRender()
+                5 -> ContrastFilterRender()
+                6 -> TemperatureFilterRender()
+                else -> NoFilterRender()
+            }
+            if (idx > 0) {
+                cam.glInterface.addFilter(filter)
+            }
             startThemeOverlayIfNeeded()
             applyWatermarkIfNeeded()
         }
@@ -1348,6 +1416,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         chatTtsJob?.cancel()
         alertHideJob?.cancel()
         themeAnimJob?.cancel()
+        motionDetectJob?.cancel()
         themeRenderer?.release()
         tts?.stop()
         tts?.shutdown()
