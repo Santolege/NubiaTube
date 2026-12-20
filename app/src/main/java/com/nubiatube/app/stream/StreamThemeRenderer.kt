@@ -63,7 +63,9 @@ class StreamThemeRenderer(
 
     // Interactive snow-drift state (0f = clear, 0.50f = half screen)
     @Volatile
-    private var driftLevel = 0.08f
+    private var driftLevel = 0.02f
+    @Volatile
+    private var targetDriftLevel = 0.02f
     @Volatile
     private var driftPausedUntilMs = 0L
     @Volatile
@@ -71,36 +73,36 @@ class StreamThemeRenderer(
 
     fun onHandWave(directionSign: Float = 1f) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastWaveMs < 180L) return
+        if (now - lastWaveMs < 280L) return
         lastWaveMs = now
-        if (driftLevel <= 0.01f) {
-            // Already clear — keep paused for 10s
+        if (targetDriftLevel <= 0.01f && driftLevel <= 0.01f) {
             driftPausedUntilMs = now + 10_000L
             return
         }
-        driftLevel = (driftLevel - 0.14f).coerceAtLeast(0f)
-        if (driftLevel <= 0.01f) {
-            driftLevel = 0f
-            // Wait 10 seconds before snow starts piling up again
+        // Gradual, smooth clearing (~8-10 waves to fully clear half screen)
+        targetDriftLevel = (targetDriftLevel - 0.05f).coerceAtLeast(0f)
+        if (targetDriftLevel <= 0.01f) {
+            targetDriftLevel = 0f
+            // 10 seconds clear cooldown before snow starts piling up again
             driftPausedUntilMs = now + 10_000L
         }
-        // Spawn swirling snow puff particles from the top of the drift
-        val topY = height * (1f - driftLevel.coerceAtLeast(0.08f))
+        // Spawn swirling carved snowflakes + fluffy puffs from the crest
+        val topY = height * (1f - driftLevel.coerceAtLeast(0.06f))
         synchronized(burstParticles) {
-            repeat(18) {
-                if (burstParticles.size < 60) {
+            repeat(14) { idx ->
+                if (burstParticles.size < 55) {
                     burstParticles.add(
                         Particle(
                             x = rnd.nextFloat() * width,
-                            y = topY + (rnd.nextFloat() - 0.3f) * 35f,
-                            speedY = -(3.5f + rnd.nextFloat() * 6.5f),
-                            speedX = directionSign * (3.5f + rnd.nextFloat() * 7.5f) * (if (rnd.nextBoolean()) 1f else -0.6f),
-                            size = 3f + rnd.nextFloat() * 6f,
+                            y = topY + (rnd.nextFloat() - 0.35f) * 32f,
+                            speedY = -(2.4f + rnd.nextFloat() * 4.5f),
+                            speedX = directionSign * (2.5f + rnd.nextFloat() * 5.5f) * (if (rnd.nextBoolean()) 1f else -0.7f),
+                            size = if (idx % 2 == 0) 6f + rnd.nextFloat() * 6f else 2.5f + rnd.nextFloat() * 4f,
                             phase = rnd.nextFloat() * 6.28f,
-                            rotation = 0f,
-                            rotSpeed = 0f,
-                            alpha = 235,
-                            color = Color.WHITE
+                            rotation = rnd.nextFloat() * 360f,
+                            rotSpeed = (rnd.nextFloat() - 0.5f) * 9f,
+                            alpha = 230,
+                            color = if (idx % 3 == 0) Color.parseColor("#D8F3FF") else Color.WHITE
                         )
                     )
                 }
@@ -335,7 +337,7 @@ class StreamThemeRenderer(
             }
             if (p.x < -p.size) p.x = w + p.size
             if (p.x > w + p.size) p.x = -p.size
-            drawSnowflake(p.x, p.y, p.size, p.rotation, p.alpha, p.color)
+            drawDetailedSnowflake(p.x, p.y, p.size, p.rotation, p.alpha, p.color)
         }
     }
 
@@ -427,95 +429,226 @@ class StreamThemeRenderer(
         }
     }
 
-    // 3b. ⛄ Interactive Snow Drift (piles up to 50% screen, wave hand to sweep away, 10s cycle)
+    // 3b. ⛄ Interactive Snow Drift (slowly piles up to 50% screen, wave hand to sweep away gradually, 10s cycle)
     private fun drawInteractiveSnowDrift() {
         val w = width.toFloat()
         val h = height.toFloat()
         val now = android.os.SystemClock.elapsedRealtime()
 
-        // Slowly pile up snow up to 50% of screen height unless in 10s clear cooldown
-        if (now >= driftPausedUntilMs && now - lastWaveMs > 700L) {
-            driftLevel = (driftLevel + 0.0042f).coerceAtMost(0.50f)
+        // Gentle, natural accumulation (~45s to reach 50% height) unless in 10s clear cooldown
+        if (now >= driftPausedUntilMs && now - lastWaveMs > 900L) {
+            targetDriftLevel = (targetDriftLevel + 0.00095f).coerceAtMost(0.50f)
         }
+        // Smooth interpolation so both growing and sweeping look silky-smooth
+        driftLevel += (targetDriftLevel - driftLevel) * 0.16f
+        if (driftLevel < 0.002f && targetDriftLevel == 0f) driftLevel = 0f
 
-        // Falling snow flakes from top
+        // Soft frosty mist at very top edge
+        val topMist = h * 0.055f
         paint.style = Paint.Style.FILL
-        for (p in snowParticles) {
-            p.y += p.speedY * 1.15f
-            p.x += p.speedX + sin(tick * 0.08 + p.phase).toFloat() * 0.9f
-            val floorY = h * (1f - driftLevel) + 12f
+        paint.shader = LinearGradient(
+            0f, 0f, 0f, topMist,
+            Color.argb(95, 200, 236, 255),
+            Color.TRANSPARENT,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, topMist, paint)
+        paint.shader = null
+
+        val floorY = h * (1f - driftLevel) + 14f
+
+        // 1) Fine glowing snow dust (background depth layer)
+        paint.style = Paint.Style.FILL
+        for (i in 0 until snowParticles.size / 2) {
+            val p = snowParticles[i]
+            p.y += p.speedY * 0.7f
+            p.x += p.speedX * 0.6f + sin(tick * 0.05 + p.phase).toFloat() * 0.7f
             if (p.y > floorY) {
                 p.y = -6f
                 p.x = rnd.nextFloat() * w
             }
             if (p.x < -6f) p.x = w + 6f
             if (p.x > w + 6f) p.x = -6f
-            paint.color = Color.argb(p.alpha, 255, 255, 255)
-            canvas.drawCircle(p.x, p.y, p.size, paint)
+            paint.color = Color.argb((p.alpha * 0.75f).toInt(), 235, 248, 255)
+            canvas.drawCircle(p.x, p.y, p.size * 0.85f, paint)
         }
 
-        // Draw snow drift bank at bottom (up to 50% height) with soft wavy crest
-        if (driftLevel > 0.005f) {
+        // 2) Beautiful carved rotating 6-arm snowflakes with soft halo
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        for (p in flakeParticles) {
+            p.y += p.speedY * 0.8f
+            p.x += p.speedX * 0.7f + sin(tick * 0.055 + p.phase).toFloat() * 1.3f
+            p.rotation += p.rotSpeed * 0.85f
+            if (p.y > floorY) {
+                p.y = -p.size
+                p.x = rnd.nextFloat() * w
+            }
+            if (p.x < -p.size) p.x = w + p.size
+            if (p.x > w + p.size) p.x = -p.size
+            drawDetailedSnowflake(p.x, p.y, p.size, p.rotation, p.alpha, p.color)
+        }
+
+        // 3) 3-layer fluffy sculpted snow drift at bottom (up to 50% screen height)
+        if (driftLevel > 0.004f) {
             val baseTopY = h * (1f - driftLevel)
+            paint.style = Paint.Style.FILL
 
-            // Back blue-tinted snow layer for depth
-            val backPath = Path()
-            backPath.moveTo(0f, h)
-            backPath.lineTo(0f, baseTopY + 10f)
-            val segs = 12
-            for (i in 0..segs) {
-                val x = w * (i / segs.toFloat())
-                val wave = sin(i * 0.75 + tick * 0.03).toFloat() * 14f - 8f
-                backPath.lineTo(x, baseTopY + wave)
-            }
-            backPath.lineTo(w, h)
-            backPath.close()
-            paint.shader = LinearGradient(
-                0f, baseTopY - 16f, 0f, h,
-                Color.argb(230, 215, 238, 255),
-                Color.argb(245, 178, 218, 248),
-                Shader.TileMode.CLAMP
+            // Layer A (far back icy-blue ridge)
+            drawSmoothSnowWave(
+                baseY = baseTopY - 6f,
+                amp1 = 15f, freq1 = 2.1f, phase1 = 0.4f,
+                amp2 = 7f, freq2 = 4.3f, phase2 = tick * 0.012f,
+                topColor = Color.argb(200, 195, 228, 252),
+                bottomColor = Color.argb(235, 155, 204, 240)
             )
-            canvas.drawPath(backPath, paint)
 
-            // Front bright white snow drift layer
-            val frontPath = Path()
-            frontPath.moveTo(0f, h)
-            frontPath.lineTo(0f, baseTopY + 18f)
-            for (i in 0..segs) {
-                val x = w * (i / segs.toFloat())
-                val wave = cos(i * 0.65 - tick * 0.025).toFloat() * 12f + 10f
-                frontPath.lineTo(x, baseTopY + wave)
-            }
-            frontPath.lineTo(w, h)
-            frontPath.close()
-            paint.shader = LinearGradient(
-                0f, baseTopY, 0f, h,
-                Color.argb(245, 255, 255, 255),
-                Color.argb(252, 232, 245, 255),
-                Shader.TileMode.CLAMP
+            // Layer B (mid soft powder ridge)
+            drawSmoothSnowWave(
+                baseY = baseTopY + 8f,
+                amp1 = 13f, freq1 = 2.6f, phase1 = 2.1f,
+                amp2 = 6f, freq2 = 5.1f, phase2 = -tick * 0.015f,
+                topColor = Color.argb(235, 232, 245, 255),
+                bottomColor = Color.argb(248, 200, 228, 248)
             )
+
+            // Layer C (front bright fluffy snow bank)
+            val frontPath = drawSmoothSnowWave(
+                baseY = baseTopY + 20f,
+                amp1 = 11f, freq1 = 1.9f, phase1 = 4.0f,
+                amp2 = 5f, freq2 = 3.8f, phase2 = tick * 0.01f,
+                topColor = Color.argb(252, 255, 255, 255),
+                bottomColor = Color.argb(255, 232, 244, 255)
+            )
+
+            // Bright crisp highlight rim along the front crest
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3f
+            paint.color = Color.argb(235, 255, 255, 255)
             canvas.drawPath(frontPath, paint)
-            paint.shader = null
+
+            // Twinkling ice crystal sparkles on the snow bank
+            paint.style = Paint.Style.FILL
+            val sparkleCount = (driftLevel * 44).toInt().coerceIn(4, 24)
+            for (s in 0 until sparkleCount) {
+                val sx = ((s * 97 + 23) % 100) / 100f * w
+                val sy = baseTopY + 26f + (((s * 53 + 17) % 100) / 100f) * (h - baseTopY - 30f).coerceAtLeast(10f)
+                val twinkle = (sin(tick * 0.28 + s * 1.7) * 0.5 + 0.5).toFloat()
+                if (twinkle > 0.55f) {
+                    val sa = ((twinkle - 0.55f) / 0.45f * 240f).toInt().coerceIn(0, 240)
+                    val sr = 1.6f + twinkle * 2.2f
+                    paint.color = Color.argb(sa, 255, 255, 255)
+                    canvas.drawCircle(sx, sy, sr, paint)
+                    paint.color = Color.argb(sa / 2, 180, 235, 255)
+                    canvas.drawCircle(sx, sy, sr * 2.0f, paint)
+                }
+            }
         }
 
-        // Draw swept-away snow puff particles
+        // 4) Swept-away swirling snowflakes & snow puffs
         synchronized(burstParticles) {
             val iter = burstParticles.iterator()
             while (iter.hasNext()) {
                 val bp = iter.next()
                 bp.x += bp.speedX
                 bp.y += bp.speedY
-                bp.speedY += 0.35f
-                bp.alpha -= 14
-                if (bp.alpha <= 10 || bp.x < -20f || bp.x > w + 20f || bp.y > h + 20f) {
+                bp.speedY += 0.22f
+                bp.speedX *= 0.97f
+                bp.rotation += bp.rotSpeed
+                bp.alpha -= 9
+                if (bp.alpha <= 10 || bp.x < -24f || bp.x > w + 24f || bp.y > h + 24f) {
                     iter.remove()
+                } else if (bp.size >= 5.5f) {
+                    paint.style = Paint.Style.STROKE
+                    drawDetailedSnowflake(bp.x, bp.y, bp.size, bp.rotation, bp.alpha, bp.color)
                 } else {
+                    paint.style = Paint.Style.FILL
                     paint.color = Color.argb(bp.alpha, 255, 255, 255)
                     canvas.drawCircle(bp.x, bp.y, bp.size, paint)
                 }
             }
         }
+    }
+
+    private fun drawSmoothSnowWave(
+        baseY: Float,
+        amp1: Float, freq1: Float, phase1: Float,
+        amp2: Float, freq2: Float, phase2: Float,
+        topColor: Int,
+        bottomColor: Int
+    ): Path {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val path = Path()
+        val segs = 28
+        path.moveTo(0f, h)
+        var prevX = 0f
+        var prevY = baseY + sin(phase1.toDouble()).toFloat() * amp1 + cos(phase2.toDouble()).toFloat() * amp2
+        path.lineTo(prevX, prevY)
+        for (i in 1..segs) {
+            val t = i / segs.toFloat()
+            val x = w * t
+            val y = baseY +
+                sin((t * PI * freq1 + phase1)).toFloat() * amp1 +
+                cos((t * PI * freq2 + phase2)).toFloat() * amp2
+            val midX = (prevX + x) * 0.5f
+            val midY = (prevY + y) * 0.5f
+            path.quadTo(prevX, prevY, midX, midY)
+            prevX = x
+            prevY = y
+        }
+        path.lineTo(w, prevY)
+        path.lineTo(w, h)
+        path.close()
+        paint.shader = LinearGradient(0f, baseY - amp1, 0f, h, topColor, bottomColor, Shader.TileMode.CLAMP)
+        canvas.drawPath(path, paint)
+        paint.shader = null
+        return path
+    }
+
+    private fun drawDetailedSnowflake(cx: Float, cy: Float, radius: Float, angleDeg: Float, alpha: Int, color: Int) {
+        val r = Color.red(color)
+        val g = Color.green(color)
+        val b = Color.blue(color)
+        // Soft icy glow behind snowflake
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb((alpha * 0.22f).toInt(), r, g, b)
+        canvas.drawCircle(cx, cy, radius * 1.15f, paint)
+
+        // Delicate 6-arm crystal with dual chevron branches + center crystal
+        paint.style = Paint.Style.STROKE
+        paint.color = Color.argb(alpha, r, g, b)
+        paint.strokeWidth = (radius * 0.13f).coerceAtLeast(1.2f)
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(angleDeg)
+        for (i in 0 until 6) {
+            val a = i * (PI / 3.0)
+            val cosA = cos(a).toFloat()
+            val sinA = sin(a).toFloat()
+            val ex = cosA * radius
+            val ey = sinA * radius
+            canvas.drawLine(0f, 0f, ex, ey, paint)
+
+            // Outer chevron branches
+            val bx1 = ex * 0.68f
+            val by1 = ey * 0.68f
+            val len1 = radius * 0.30f
+            canvas.drawLine(bx1, by1, bx1 + (cos(a + 0.72) * len1).toFloat(), by1 + (sin(a + 0.72) * len1).toFloat(), paint)
+            canvas.drawLine(bx1, by1, bx1 + (cos(a - 0.72) * len1).toFloat(), by1 + (sin(a - 0.72) * len1).toFloat(), paint)
+
+            // Inner smaller chevron branches (for larger flakes)
+            if (radius >= 8f) {
+                val bx2 = ex * 0.38f
+                val by2 = ey * 0.38f
+                val len2 = radius * 0.22f
+                canvas.drawLine(bx2, by2, bx2 + (cos(a + 0.72) * len2).toFloat(), by2 + (sin(a + 0.72) * len2).toFloat(), paint)
+                canvas.drawLine(bx2, by2, bx2 + (cos(a - 0.72) * len2).toFloat(), by2 + (sin(a - 0.72) * len2).toFloat(), paint)
+            }
+        }
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(0f, 0f, radius * 0.16f, paint)
+        canvas.restore()
     }
 
     // 4. 🎮 Cyberpunk / Neon pulsing frame
