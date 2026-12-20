@@ -348,6 +348,22 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         engine.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
     }
 
+    private suspend fun speakAndWait(text: String, locale: Locale, utteranceId: String) {
+        val engine = tts ?: return
+        if (!ttsReady || text.isBlank()) return
+        val res = engine.setLanguage(locale)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            val fallback = if (locale.language == "uk") Locale("ru", "RU") else Locale.US
+            engine.setLanguage(fallback)
+        }
+        isTtsSpeaking = true
+        engine.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+        val start = SystemClock.elapsedRealtime()
+        while (isTtsSpeaking && SystemClock.elapsedRealtime() - start < 15_000L) {
+            delay(100L)
+        }
+    }
+
     private fun startChatTtsWorker() {
         chatTtsJob?.cancel()
         chatTtsJob = lifecycleScope.launch {
@@ -380,30 +396,45 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                 }
 
                 if (!profile.chatTtsEnabled || !ttsReady) continue
-                val detectedLocale = detectSpeechLocale(nextMsg.message.ifBlank { nextMsg.author })
-                val linkWord = when (detectedLocale.language) {
+
+                // Detect language strictly from the message text itself (independent of author nickname!)
+                val rawMessage = nextMsg.message.trim()
+                if (rawMessage.isBlank()) continue
+                val msgLocale = detectSpeechLocale(rawMessage)
+                val linkWord = when (msgLocale.language) {
                     "uk" -> "посилання"
                     "en" -> "link"
                     else -> "ссылка"
                 }
-                val cleanText = nextMsg.message
+                val writesWord = when (msgLocale.language) {
+                    "uk" -> "пише"
+                    "en" -> "writes"
+                    else -> "пишет"
+                }
+                val cleanText = rawMessage
                     .replace(Regex("https?://\\S+"), linkWord)
                     .trim()
                     .take(180)
                 if (cleanText.isBlank()) continue
 
-                val spoken = if (nextMsg.author.isNotBlank()) {
-                    "${nextMsg.author}: $cleanText"
-                } else {
-                    cleanText
+                val authorClean = nextMsg.author.trim()
+                if (authorClean.isNotBlank()) {
+                    val authorLocale = detectSpeechLocale(authorClean)
+                    if (authorLocale.language == msgLocale.language) {
+                        speakAndWait("$authorClean $writesWord", msgLocale, "chat_a_${System.currentTimeMillis()}")
+                    } else {
+                        // Speak nickname in its own language, then "пишет/пише/writes" in message language
+                        speakAndWait(authorClean, authorLocale, "chat_n_${System.currentTimeMillis()}")
+                        if (!profile.chatTtsEnabled) continue
+                        speakAndWait(writesWord, msgLocale, "chat_w_${System.currentTimeMillis()}")
+                    }
+                    if (!profile.chatTtsEnabled) continue
+                    // 1.5 second pause between "<author> пишет" and the actual comment text
+                    delay(1500L)
                 }
-                speakWithDetectedLanguage(spoken, cleanText, "chat_${System.currentTimeMillis()}")
 
-                // Brief gap between consecutive messages
-                val afterStart = SystemClock.elapsedRealtime()
-                while (isActive && isTtsSpeaking && SystemClock.elapsedRealtime() - afterStart < 15_000L) {
-                    delay(200L)
-                }
+                if (!profile.chatTtsEnabled) continue
+                speakAndWait(cleanText, msgLocale, "chat_m_${System.currentTimeMillis()}")
                 delay(500L)
             }
         }
@@ -1102,9 +1133,9 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         db.btnTestChatTts.setOnClickListener {
             dialog.dismiss()
             val samples = listOf(
-                Triple("Дмитрий", "Привет! Отличный стрим, звук и картинка супер!", "RU"),
-                Triple("Олександр", "Привіт! Чудовий стрім, звук і картинка просто супер!", "UK"),
-                Triple("Alex", "Hello! Great live stream, awesome video and audio quality!", "EN")
+                Triple("AlexGamer", "Привет! Отличный стрим, звук и картинка супер!", "EN nick + RU text"),
+                Triple("MaxStream", "Привіт! Чудовий стрім, звук і картинка просто супер!", "EN nick + UK text"),
+                Triple("Alex", "Hello! Great live stream, awesome video and audio quality!", "EN nick + EN text")
             )
             val (author, text, langTag) = samples[testChatLangIdx % samples.size]
             testChatLangIdx++
@@ -1117,7 +1148,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             chatAdapter.addMessages(listOf(testMsg))
             b.rvStreamChat.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
             enqueueChatForTts(testMsg)
-            Toast.makeText(this, "Тест озвучки чата ($langTag)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Тест озвучки ($langTag)", Toast.LENGTH_SHORT).show()
         }
 
         db.btnTestAlert.setOnClickListener {
