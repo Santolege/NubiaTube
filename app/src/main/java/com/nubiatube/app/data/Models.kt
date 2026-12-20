@@ -76,5 +76,6 @@ data class StreamProfile(
     val watermarkText: String = "",
     val donationWidgetUrl: String = "",
     val ttsAlertsEnabled: Boolean = true,
-    val chatTtsEnabled: Boolean = true
+    val chatTtsEnabled: Boolean = true,
+    val overlayThemeId: String = "none"
 )

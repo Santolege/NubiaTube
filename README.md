@@ -62,6 +62,7 @@ Modern official YouTube and streaming apps have dropped support for Android 6.0�
   - **Screen Stream (`MediaProjection`)**: Broadcast mobile games or apps with microphone audio via foreground `ScreenStreamService`.
 - **Pro Stream Controls & Overlays**:
   - Real-time **OpenGL Video Filters** (Beauty, Sharpen, B&W, Sepia, Contrast, Warm).
+  - **Animated Decorative Stream Themes (On-the-Fly)**: Switch or disable anytime during a live broadcast — burned directly into the RTMP video stream! Includes 3 animated **New Year themes** (spruce branches + ornaments + fine falling snow, flying carved snowflakes blizzard, glowing festive garland + gold sparkles), plus **Neon Cyberpunk**, **Fire Live Sparks**, and **Cinema Viewfinder**.
   - **Text Watermark / Ticker** burned directly into the outgoing RTMP video stream.
   - **BRB / Privacy Pause** mode — hides camera & mutes mic without dropping the RTMP connection.
   - **Local MP4 Recording (DVR)** while streaming or offline (`Movies/NubiaTube`).

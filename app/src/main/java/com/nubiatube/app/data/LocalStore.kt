@@ -130,7 +130,8 @@ class LocalStore(context: Context) {
                     watermarkText = o.optString("watermarkText", ""),
                     donationWidgetUrl = o.optString("donationWidgetUrl", ""),
                     ttsAlertsEnabled = o.optBoolean("ttsAlertsEnabled", true),
-                    chatTtsEnabled = o.optBoolean("chatTtsEnabled", true)
+                    chatTtsEnabled = o.optBoolean("chatTtsEnabled", true),
+                    overlayThemeId = o.optString("overlayThemeId", "none")
                 )
             }
         }
@@ -160,6 +161,7 @@ class LocalStore(context: Context) {
             put("donationWidgetUrl", p.donationWidgetUrl)
             put("ttsAlertsEnabled", p.ttsAlertsEnabled)
             put("chatTtsEnabled", p.chatTtsEnabled)
+            put("overlayThemeId", p.overlayThemeId)
         }
         prefs.edit().putString(KEY_STREAM_PROFILE, o.toString()).apply()
     }

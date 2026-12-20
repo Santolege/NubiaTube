@@ -45,6 +45,8 @@ import com.nubiatube.app.data.YouTubeApi
 import com.nubiatube.app.databinding.ActivityStreamStudioBinding
 import com.nubiatube.app.databinding.DialogStreamSettingsBinding
 import com.nubiatube.app.stream.ScreenStreamService
+import com.nubiatube.app.stream.StreamOverlayTheme
+import com.nubiatube.app.stream.StreamThemeRenderer
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.TimestampMode
 import com.pedro.encoder.input.audio.CustomAudioEffect
@@ -56,11 +58,13 @@ import com.pedro.encoder.input.gl.render.filters.NoFilterRender
 import com.pedro.encoder.input.gl.render.filters.SepiaFilterRender
 import com.pedro.encoder.input.gl.render.filters.SharpnessFilterRender
 import com.pedro.encoder.input.gl.render.filters.TemperatureFilterRender
+import com.pedro.encoder.input.gl.render.filters.`object`.ImageObjectFilterRender
 import com.pedro.encoder.input.gl.render.filters.`object`.TextObjectFilterRender
 import com.pedro.encoder.input.video.CameraHelper
 import com.pedro.encoder.utils.gl.TranslateTo
 import com.pedro.library.rtmp.RtmpCamera1
 import com.pedro.library.util.BitrateAdapter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -95,6 +99,10 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     private var chatJob: Job? = null
     private var chatTtsJob: Job? = null
     private var alertHideJob: Job? = null
+    private var themeAnimJob: Job? = null
+    private var themeFilter: ImageObjectFilterRender? = null
+    private var themeRenderer: StreamThemeRenderer? = null
+    private var currentTheme: StreamOverlayTheme = StreamOverlayTheme.NONE
     private var reconnectAttempts = 0
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -164,6 +172,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         profile = NubiaTubeApp.instance.store.getStreamProfile()
+        currentTheme = StreamOverlayTheme.fromId(profile.overlayThemeId)
         applyOrientation()
 
         setupChatOverlay()
@@ -244,7 +253,9 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         if (!cam.isOnPreview) {
             runCatching {
                 cam.startPreview(CameraHelper.Facing.BACK, profile.width, profile.height)
-                applyWatermarkIfNeeded()
+                runOnUiThread {
+                    applyFilter(currentFilterIdx)
+                }
             }.onFailure {
                 runCatching { cam.startPreview(CameraHelper.Facing.BACK) }
                     .onFailure {
@@ -651,6 +662,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             }
         }
 
+        b.btnTheme.setOnClickListener { showThemeDialog() }
         b.btnFilter.setOnClickListener { showFilterDialog() }
         b.btnOverlayText.setOnClickListener { showWatermarkDialog() }
 
@@ -905,6 +917,67 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             .show()
     }
 
+    private fun showThemeDialog() {
+        val themes = StreamOverlayTheme.entries
+        val labels = themes.map { it.titleRu }.toTypedArray()
+        val checkedIdx = themes.indexOf(currentTheme).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Темы оформления экрана")
+            .setSingleChoiceItems(labels, checkedIdx) { d, which ->
+                val chosen = themes[which]
+                currentTheme = chosen
+                profile = profile.copy(overlayThemeId = chosen.id)
+                NubiaTubeApp.instance.store.saveStreamProfile(profile)
+                applyFilter(currentFilterIdx)
+                Toast.makeText(
+                    this,
+                    if (chosen == StreamOverlayTheme.NONE) "Оформление отключено" else "Тема: ${chosen.titleRu}",
+                    Toast.LENGTH_SHORT
+                ).show()
+                d.dismiss()
+            }
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun startThemeOverlayIfNeeded() {
+        themeAnimJob?.cancel()
+        themeRenderer?.release()
+        themeRenderer = null
+        themeFilter = null
+
+        val cam = rtmpCamera ?: return
+        val theme = currentTheme
+        b.btnTheme.alpha = if (theme == StreamOverlayTheme.NONE) 0.7f else 1.0f
+        if (theme == StreamOverlayTheme.NONE || isBrbMode) return
+
+        runCatching {
+            val imgFilter = ImageObjectFilterRender()
+            cam.glInterface.addFilter(imgFilter)
+            imgFilter.setScale(100f, 100f)
+            imgFilter.setPosition(0f, 0f)
+            themeFilter = imgFilter
+
+            val rw = if (profile.landscape) 640 else 360
+            val rh = if (profile.landscape) 360 else 640
+            val renderer = StreamThemeRenderer(rw, rh)
+            themeRenderer = renderer
+
+            // Draw initial frame immediately
+            imgFilter.setImage(renderer.renderFrame(theme))
+
+            if (theme.isAnimated) {
+                themeAnimJob = lifecycleScope.launch(Dispatchers.Default) {
+                    while (isActive && currentTheme == theme && !isBrbMode) {
+                        delay(85L) // ~12 FPS smooth lightweight animation on Android 6.0
+                        val bmp = runCatching { renderer.renderFrame(theme) }.getOrNull() ?: continue
+                        runCatching { imgFilter.setImage(bmp) }
+                    }
+                }
+            }
+        }
+    }
+
     private fun applyFilter(idx: Int) {
         val cam = rtmpCamera ?: return
         val filter = when (idx) {
@@ -918,6 +991,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         }
         runCatching {
             cam.glInterface.setFilter(filter)
+            startThemeOverlayIfNeeded()
             applyWatermarkIfNeeded()
         }
     }
@@ -1273,6 +1347,8 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         chatJob?.cancel()
         chatTtsJob?.cancel()
         alertHideJob?.cancel()
+        themeAnimJob?.cancel()
+        themeRenderer?.release()
         tts?.stop()
         tts?.shutdown()
         b.wvDonationWidget.destroy()
