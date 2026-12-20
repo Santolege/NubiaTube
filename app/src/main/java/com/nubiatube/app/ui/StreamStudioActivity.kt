@@ -105,6 +105,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     private val alertedIds = HashSet<String>()
     private val spokenChatIds = HashSet<String>()
     private val chatTtsQueue = ArrayDeque<LiveChatMessage>()
+    private var testChatLangIdx = 0
 
     private val filterNames = arrayOf(
         "Без фильтра", "Бьюти (сглаживание)", "Чёткость", "Чёрно-белый",
@@ -302,6 +303,51 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         startChatTtsWorker()
     }
 
+    private fun detectSpeechLocale(text: String): Locale {
+        val lower = text.lowercase(Locale.ROOT)
+        // 1. Unambiguous Ukrainian letters
+        if (lower.any { it == 'ї' || it == 'є' || it == 'і' || it == 'ґ' }) {
+            return Locale("uk", "UA")
+        }
+        // 2. Unambiguous Russian letters
+        if (lower.any { it == 'ы' || it == 'э' || it == 'ъ' || it == 'ё' }) {
+            return Locale("ru", "RU")
+        }
+        // 3. Unique Ukrainian words when no ї/є/і/ґ appeared
+        val words = lower.split(Regex("[^\\p{L}']+")).filter { it.isNotEmpty() }
+        if (words.any { it in UKRAINIAN_MARKER_WORDS }) {
+            return Locale("uk", "UA")
+        }
+        // 4. Count Cyrillic vs Latin characters
+        var cyrillic = 0
+        var latin = 0
+        for (ch in lower) {
+            when {
+                ch in 'а'..'я' -> cyrillic++
+                ch in 'a'..'z' -> latin++
+            }
+        }
+        return when {
+            latin > 0 && latin >= cyrillic -> Locale.US
+            cyrillic > 0 -> Locale("ru", "RU")
+            else -> Locale.US
+        }
+    }
+
+    private fun speakWithDetectedLanguage(text: String, detectSourceText: String, utteranceId: String) {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        val target = detectSpeechLocale(detectSourceText)
+        val res = engine.setLanguage(target)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            // Fallback gracefully if a voice pack isn't installed on the device
+            val fallback = if (target.language == "uk") Locale("ru", "RU") else Locale.US
+            engine.setLanguage(fallback)
+        }
+        isTtsSpeaking = true
+        engine.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+    }
+
     private fun startChatTtsWorker() {
         chatTtsJob?.cancel()
         chatTtsJob = lifecycleScope.launch {
@@ -334,8 +380,14 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                 }
 
                 if (!profile.chatTtsEnabled || !ttsReady) continue
+                val detectedLocale = detectSpeechLocale(nextMsg.message.ifBlank { nextMsg.author })
+                val linkWord = when (detectedLocale.language) {
+                    "uk" -> "посилання"
+                    "en" -> "link"
+                    else -> "ссылка"
+                }
                 val cleanText = nextMsg.message
-                    .replace(Regex("https?://\\S+"), "ссылка")
+                    .replace(Regex("https?://\\S+"), linkWord)
                     .trim()
                     .take(180)
                 if (cleanText.isBlank()) continue
@@ -345,8 +397,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                 } else {
                     cleanText
                 }
-                isTtsSpeaking = true
-                tts?.speak(spoken, TextToSpeech.QUEUE_ADD, null, "chat_${System.currentTimeMillis()}")
+                speakWithDetectedLanguage(spoken, cleanText, "chat_${System.currentTimeMillis()}")
 
                 // Brief gap between consecutive messages
                 val afterStart = SystemClock.elapsedRealtime()
@@ -435,10 +486,16 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             }
         }
 
-        // Speak donation message via TTS
+        // Speak donation message via TTS in detected language (RU / UK / EN)
         if (profile.ttsAlertsEnabled && ttsReady) {
-            val spoken = "$author отправил $amount. $message"
-            tts?.speak(spoken, TextToSpeech.QUEUE_ADD, null, "donate_${System.currentTimeMillis()}")
+            val lang = detectSpeechLocale(message.ifBlank { author }).language
+            val sentWord = when (lang) {
+                "uk" -> "надіслав"
+                "en" -> "sent"
+                else -> "отправил"
+            }
+            val spoken = "$author $sentWord $amount. $message"
+            speakWithDetectedLanguage(spoken, message.ifBlank { author }, "donate_${System.currentTimeMillis()}")
         }
 
         alertHideJob = lifecycleScope.launch {
@@ -1044,16 +1101,23 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
 
         db.btnTestChatTts.setOnClickListener {
             dialog.dismiss()
+            val samples = listOf(
+                Triple("Дмитрий", "Привет! Отличный стрим, звук и картинка супер!", "RU"),
+                Triple("Олександр", "Привіт! Чудовий стрім, звук і картинка просто супер!", "UK"),
+                Triple("Alex", "Hello! Great live stream, awesome video and audio quality!", "EN")
+            )
+            val (author, text, langTag) = samples[testChatLangIdx % samples.size]
+            testChatLangIdx++
             val testMsg = LiveChatMessage(
                 id = "test_chat_${System.currentTimeMillis()}",
-                author = "Дмитрий",
-                message = "Привет! Отличный стрим, звук и картинка супер!"
+                author = author,
+                message = text
             )
             b.chatOverlayPanel.visibility = View.VISIBLE
             chatAdapter.addMessages(listOf(testMsg))
             b.rvStreamChat.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
             enqueueChatForTts(testMsg)
-            Toast.makeText(this, "Тестовый комментарий добавлен в очередь озвучки", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Тест озвучки чата ($langTag)", Toast.LENGTH_SHORT).show()
         }
 
         db.btnTestAlert.setOnClickListener {
@@ -1189,5 +1253,13 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         private const val SPEECH_THRESHOLD = 2400
         private const val SPEECH_SILENCE_MS = 1500L
         private const val CHAT_TTS_WAIT_TIMEOUT_MS = 5000L
+
+        private val UKRAINIAN_MARKER_WORDS = setOf(
+            "що", "це", "але", "вже", "дуже", "треба", "дякую", "ласка",
+            "гарно", "гарний", "чудово", "також", "чому", "який", "яка",
+            "яке", "такий", "така", "таке", "десь", "хто", "хтось", "щось",
+            "трохи", "мабуть", "напевно", "добре", "файно", "смачного",
+            "будь", "нема", "мов", "аби", "адже", "бо", "чи", "ще"
+        )
     }
 }
